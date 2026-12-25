@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>9 Hands</title>
-<meta name="claude:search" content="A live multiplayer card game for two to four phones, in the rummy family. Players take nine cards each, build same-suit runs, add filler cards and swap out wildcards to empty their hand. Bots can fill empty seats, and there is an offline practice mode. Looks like a blue patterned tablecloth with white cards and four suit lanes.">
+<meta name="claude:search" content="A live multiplayer card game for two to four phones, in the rummy family. Players take nine cards each, build same-suit runs, add filler cards, swap out jokers and call stumps on risky discards to empty their hand with the fewest points. Bots can fill empty seats, and there is an offline practice mode. Looks like a blue patterned tablecloth with white cards and four suit lanes.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap">
 <style>
 :root{color-scheme:light;--cloth:#2338a8;--deep:#17256f;--pale:#dfe5ff;--ink:#141a3a;--sun:#ffd23f;--H:#d11f3a;--S:#141a3a;--D:#0b66d8;--C:#11794a}
@@ -61,6 +61,7 @@ label.opt{display:flex;gap:10px;align-items:center;min-height:44px}label.opt inp
 #who{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px}
 .pl{white-space:nowrap;background:var(--deep);border-radius:12px;padding:7px 8px;font-size:14px;line-height:1.3;border:2px solid transparent}
 .pl b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px}
+.pl small{font-size:13px;color:var(--pale)}
 .pl.on{border-color:var(--sun)}
 #lanes{display:grid;gap:5px}
 .lane{all:unset;box-sizing:border-box;display:grid;grid-template-columns:26px repeat(14,minmax(0,1fr));gap:2px;align-items:center;background:var(--deep);border-radius:10px;padding:3px 5px;min-height:44px;cursor:pointer;touch-action:manipulation}
@@ -93,13 +94,16 @@ label.opt{display:flex;gap:10px;align-items:center;min-height:44px}label.opt inp
 </main>
 
 <dialog id="rules"><h2>How to play</h2><ul>
-<li>Everyone gets 9 cards. The first player with no cards left wins.</li>
-<li>One card is turned out first. The next rank up is the wildcard, so if an 8 comes out, every 9 is wild.</li>
+<li>Everyone gets 9 cards. The first player with no cards left wins the round.</li>
+<li>One card is turned out first. It stays out of the pack. The next rank up is the joker, so if an 8 comes out, every 9 is a joker. Jokers are yellow and can stand for any card.</li>
 <li>On your turn, pick up from the deck or take the last discard. Make sets or add cards if you can, then discard one.</li>
 <li>A set is a run in one suit, such as 4, 5, 6, 7 of hearts. Your first needs 4 cards or more. After that, 3 is enough.</li>
+<li>No sets on your first turn, and only one set per turn.</li>
 <li>Each suit can have only one set on the whole table.</li>
 <li>Once you have made a set, you can add cards to either end of anyone’s set.</li>
-<li>You can also swap the real card for a wildcard in a set and keep the wildcard.</li>
+<li>You can also swap the real card for a joker in a set and keep the joker.</li>
+<li>Stumps: if someone discards a joker, or a filler that fits a set on the table, anyone except the next player can call stumps. The next player can’t take it, and the discarder gets 50 points for a joker or 25 for a filler. Call before the next player picks up. The discard pile stays shut for 5 seconds to give you time.</li>
+<li>Cards left in your hand count against you: number cards are face value, jack 30, queen and king 10, ace 11, joker 50. Lowest total is winning.</li>
 <li>Locked out? Hold on to the filler cards the others need and force a stalemate.</li>
 <li>An ace can be low (A, 2, 3, 4) or high (J, Q, K, A).</li>
 <li>You can’t discard the same card you just took from the discard pile.</li>
@@ -131,11 +135,11 @@ safe-buffer/index.js:
 
 </script>
 <script>
-// Shares the table between phones with no accounts. Every message goes through two free public
+// Shares the table between phones with no accounts. Every message goes through three free public
 // MQTT relays at once, scrambled with a key made from the room code in the link.
 // It offers the same small doc/collection interface as the Claude version's database.
 (function () {
-  const RELAYS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
+  const RELAYS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt', 'wss://mqtt.eclipseprojects.io:443/mqtt'];
   const enc = new TextEncoder(), dec = new TextDecoder();
   const okRoom = r => /^[a-z0-9]{12}$/.test(r);
   const keep = { get() { try { return localStorage.getItem('nine.room') || ''; } catch { return ''; } }, set(v) { try { localStorage.setItem('nine.room', v); } catch {} } };
@@ -259,12 +263,13 @@ safe-buffer/index.js:
     const deck = [];
     for (const s of SUITS) for (let r = 1; r <= 13; r++) deck.push(s + r);
     shuffle(deck);
-    const flip = deck.pop();                      // one card out first, sets the wildcard
+    const flip = deck.pop();                      // one card out first: it sets the joker and is never in the pack
     const wild = rank(flip) % 13 + 1;             // next rank up; after a king comes the ace
     const hands = players.map(() => deck.splice(-9));
     const n = starter % players.length;
-    return { v: (v || 0) + 1, phase: 'play', players, hands, stock: deck, pile: [], flip, wild,
-      sets: {}, made: players.map(() => false), turn: n, starter: n, drawn: null, from: null,
+    return { rev: 2, v: (v || 0) + 1, phase: 'play', players, hands, stock: deck, pile: [], flip, wild,
+      sets: {}, made: players.map(() => false), turns: players.map(() => 0), setNow: false,
+      pen: players.map(() => 0), loose: null, score: null, turn: n, starter: n, drawn: null, from: null,
       refill: !!refill, refilled: false, winner: null, log: [players[n].name + ' starts'] };
   }
 
@@ -281,7 +286,7 @@ safe-buffer/index.js:
       if (i < 0) return null;
       slots[i] = c;
     }
-    // a wildcard goes to its own true spot first, if that spot is free
+    // a joker goes to its own true spot first, if that spot is free
     for (const c of wilds.slice()) {
       const i = positions.findIndex((p, k) => !slots[k] && suit(c) === s && rankOf(p) === rank(c));
       if (i >= 0) { slots[i] = c; wilds.splice(wilds.indexOf(c), 1); }
@@ -294,6 +299,7 @@ safe-buffer/index.js:
   // Every way the chosen cards can become a new set.
   function setOptions(g, p, cards) {
     const n = cards.length, out = [];
+    if (!g.turns[p] || g.setNow) return out;              // not on your first turn, and one set per turn
     if (n < (g.made[p] ? 3 : 4) || n > 13) return out;
     if (cards.every(c => isWild(g, c))) return out;       // needs at least one normal card
     for (const s of SUITS) {
@@ -305,7 +311,7 @@ safe-buffer/index.js:
     }
     return out;
   }
-  // Every way the chosen cards can go onto the set in suit s: at the ends, or swapping out a wildcard.
+  // Every way the chosen cards can go onto the set in suit s: at the ends, or swapping out a joker.
   function addOptions(g, p, s, cards) {
     const t = g.sets[s], out = [], n = cards.length;
     if (!t || !g.made[p] || !n) return out;
@@ -324,6 +330,8 @@ safe-buffer/index.js:
     return out;
   }
   function why(g, p, cards) {                              // why these cards are not a set
+    if (!g.turns[p]) return 'No sets on your first turn';
+    if (g.setNow) return 'Only one set per turn';
     const need = g.made[p] ? 3 : 4, normal = cards.filter(c => !isWild(g, c));
     const s = normal.length ? suit(normal[0]) : null;
     if (s && normal.some(c => suit(c) !== s)) return 'A set must be all one suit';
@@ -335,19 +343,45 @@ safe-buffer/index.js:
   const cap = t => t[0].toUpperCase() + t.slice(1);
   const take = (hand, cards) => { for (const c of cards) hand.splice(hand.indexOf(c), 1); };
 
+  // Points: high is bad. Jokers beat every other value.
+  const JOKER = 50, FILLER = 25;
+  const VALUE = { 1: 11, 11: 30, 12: 10, 13: 10 };
+  const value = (g, c) => isWild(g, c) ? JOKER : VALUE[rank(c)] || rank(c);
+  const left = (g, i) => g.hands[i].reduce((t, c) => t + value(g, c), 0);
+  function finish(h, winner) {
+    h.phase = 'over'; h.winner = winner; h.loose = null;
+    if (winner != null) h.players[winner].wins++;
+    h.score = h.hands.map((_, i) => left(h, i) + h.pen[i]);
+    h.players.forEach((q, i) => { q.points = (q.points || 0) + h.score[i]; });
+  }
+  // A filler is a card that would go onto a set already on the table.
+  function stumpKind(g, c) {
+    if (isWild(g, c)) return 'joker';
+    return addOptions({ ...g, made: [true] }, 0, suit(c), [c]).length ? 'filler' : null;
+  }
+  const canStump = (g, i) => g.phase === 'play' && !g.drawn && !!g.loose && g.loose.called == null && i >= 0 && i !== g.turn && i !== g.loose.by;
+  const stumpOpen = g => g.players.some((_, i) => canStump(g, i));
+  function stump(g, i) {
+    if (!canStump(g, i)) return null;
+    const h = clone(g), n = h.loose.kind === 'joker' ? JOKER : FILLER;
+    h.v++; h.loose.called = i; h.pen[h.loose.by] += n;
+    note(h, h.players[i].name + ' called stumps. ' + h.players[h.loose.by].name + ' gets ' + n + ' points');
+    return h;
+  }
+
   // Moves return a new state, or null when the move is not allowed.
   function draw(g, from) {
     if (g.phase !== 'play' || g.drawn) return null;
     const src = from === 'pile' ? g.pile : g.stock;
-    if (!src.length) return null;
+    if (!src.length || (from === 'pile' && g.loose && g.loose.called != null)) return null;
     const h = clone(g), c = h[from === 'pile' ? 'pile' : 'stock'].pop();
-    h.v++; h.drawn = c; h.from = from; h.hands[h.turn].push(c);
+    h.v++; h.drawn = c; h.from = from; h.loose = null; h.hands[h.turn].push(c);
     note(h, h.players[h.turn].name + (from === 'pile' ? ' picked up ' + show(c) : ' took from the deck'));
     return h;
   }
   function win(h) {
     if (h.hands[h.turn].length) return false;
-    h.phase = 'over'; h.winner = h.turn; h.players[h.turn].wins++;
+    finish(h, h.turn);
     note(h, h.players[h.turn].name + ' is out of cards');
     return true;
   }
@@ -362,7 +396,7 @@ safe-buffer/index.js:
     h.v++; take(h.hands[p], o.cards);
     if (o.kind === 'set') {
       h.sets[o.suit] = { by: p, start: o.start, cards: o.cards };
-      h.made[p] = true;
+      h.made[p] = h.setNow = true;
       note(h, who + ' made a ' + NAME[o.suit] + ' set');
     } else if (o.kind === 'add') {
       const t = h.sets[o.suit];
@@ -372,7 +406,7 @@ safe-buffer/index.js:
     } else {
       h.sets[o.suit].cards[o.at] = o.cards[0];
       h.hands[p].push(o.get);
-      note(h, who + ' swapped ' + show(o.cards[0]) + ' for the wildcard');
+      note(h, who + ' swapped ' + show(o.cards[0]) + ' for the joker');
     }
     win(h);
     return h;
@@ -387,14 +421,16 @@ safe-buffer/index.js:
     h.v++; take(h.hands[p], [c]); h.pile.push(c);
     note(h, h.players[p].name + ' discarded ' + show(c));
     if (win(h)) return h;
-    h.drawn = h.from = null;
+    h.drawn = h.from = null; h.setNow = false; h.turns[p]++;
+    const kind = stumpKind(h, c);
+    h.loose = kind ? { by: p, card: c, kind, called: null } : null;
     h.turn = (p + 1) % h.players.length;
     if (!h.stock.length) {
       if (h.refill && !h.refilled && h.pile.length > 1) {
         const top = h.pile.pop();
         h.stock = shuffle(h.pile); h.pile = [top]; h.refilled = true;
         note(h, 'Discards shuffled into a new deck');
-      } else { h.phase = 'over'; note(h, 'The deck ran out'); }
+      } else { finish(h, null); note(h, 'The deck ran out'); }
     }
     return h;
   }
@@ -420,6 +456,7 @@ safe-buffer/index.js:
   }
   function worth(g, p, c) {
     if (isWild(g, c)) return 100;
+    if (stumpKind(g, c)) return 25;
     const hand = g.hands[p], s = suit(c), t = g.sets[s];
     if (t) {
       const lo = rankOf(t.start - 1), hi = rankOf(t.start + t.cards.length);
@@ -437,7 +474,7 @@ safe-buffer/index.js:
     const p = g.turn, hand = g.hands[p];
     if (!g.drawn) {
       const top = g.pile[g.pile.length - 1];
-      if (top) {
+      if (top && !(g.loose && g.loose.called != null)) {
         const h = clone(g); h.hands[p].push(top);
         const a = bestSet(g, p, hand), b = bestSet(g, p, h.hands[p]);
         if (isWild(g, top) || (b && (!a || b.length > a.length)) || addOptions(g, p, suit(top), [top]).length) return draw(g, 'pile');
@@ -458,7 +495,13 @@ safe-buffer/index.js:
     return discard(g, can[0]);
   }
 
-  const api = { SUITS, NAME, GLYPH, suit, rank, rankOf, face, show, isWild, deal, setOptions, addOptions, why, draw, lay, discard, canDiscard, botStep };
+  // Which bot, if any, calls stumps on the last discard. Fixed per move, so every phone agrees.
+  function botStump(g) {
+    const i = g.players.findIndex((q, k) => q.bot && canStump(g, k));
+    return i >= 0 && (g.v * 7 + i) % 10 < 7 ? i : -1;
+  }
+
+  const api = { value, left, stumpKind, canStump, stumpOpen, stump, botStump, SUITS, NAME, GLYPH, suit, rank, rankOf, face, show, isWild, deal, setOptions, addOptions, why, draw, lay, discard, canDiscard, botStep };
   if (typeof module !== 'undefined') module.exports = api; else root.Rules = api;
 })(this);
 
@@ -499,7 +542,7 @@ function render() {
   $('home').hidden = true; $('game').hidden = false;
   const p = mine(), my = p >= 0 ? g.hands[p] : [], turn = myTurn(), over = g.phase === 'over';
   sel = sel.filter(c => my.includes(c));
-  $('who').innerHTML = g.players.map((q, i) => `<div class="pl${!over && i === g.turn ? ' on' : ''}"><b>${i === p ? 'You' : esc(q.name)}</b>${g.hands[i].length} card${g.hands[i].length === 1 ? '' : 's'}<br>${g.made[i] ? '1st set ✓' : 'No set'}</div>`).join('');
+  $('who').innerHTML = g.players.map((q, i) => `<div class="pl${!over && i === g.turn ? ' on' : ''}"><b>${i === p ? 'You' : esc(q.name)}</b>${g.hands[i].length} card${g.hands[i].length === 1 ? '' : 's'}<br>${g.made[i] ? '1st set ✓' : 'No set'}<br><small>${(q.points || 0) + (over ? 0 : g.pen[i])} pts</small></div>`).join('');
   $('lanes').innerHTML = R.SUITS.map(s => {
     const t = g.sets[s], can = turn && g.drawn && sel.length && R.addOptions(g, p, s, sel).length;
     let cells = '';
@@ -511,18 +554,21 @@ function render() {
     return `<button class="lane ${s}${t ? '' : ' none'}${can ? ' can' : ''}" data-lane="${s}" aria-label="${label}"><span class="g ${s}">${R.GLYPH[s]}</span>${cells}</button>`;
   }).join('');
   const top = g.pile[g.pile.length - 1], d = turn && !g.drawn;
+  const called = g.loose && g.loose.called != null, hold = holdLeft(), dp = d && top && !called && !hold;
+  clearTimeout(holdTimer); if (d && hold) holdTimer = setTimeout(render, hold + 20);
   $('piles').innerHTML =
     `<div class="slot"><button class="card back${d && g.stock.length ? ' can' : ''}" data-draw="stock" aria-label="Pick up from the deck" ${d && g.stock.length ? '' : 'disabled'}></button>Deck: ${g.stock.length}</div>` +
-    `<div class="slot"><button class="card ${top ? (R.isWild(g, top) ? 'wild' : '') : 'empty'}${d && top ? ' can' : ''}" data-draw="pile" aria-label="Take ${top ? R.show(top) : 'the discard'}" ${d && top ? '' : 'disabled'}>${top ? cardHTML(top) : ''}</button>Discards</div>` +
-    `<div class="slot"><div class="card">${cardHTML(g.flip)}</div><span>${R.face(g.wild)}s are wild</span></div>`;
+    `<div class="slot"><button class="card ${top ? (R.isWild(g, top) ? 'wild' : '') : 'empty'}${dp ? ' can' : ''}" data-draw="pile" aria-label="Take ${top ? R.show(top) : 'the discard'}" ${dp ? '' : 'disabled'}>${top ? cardHTML(top) : ''}</button>${called ? 'Stumped' : d && hold ? 'Wait…' : 'Discards'}</div>` +
+    `<div class="slot"><div class="card">${cardHTML(g.flip)}</div><span>${R.face(g.wild)}s are jokers</span></div>`;
 
   let line;
-  if (over) line = g.winner == null ? 'Stalemate. The deck ran out.' : g.winner === p ? 'You win the round!' : g.players[g.winner].name + ' wins the round';
+  if (over) line = !g.score ? 'Round ended early. No points counted' : g.winner == null ? 'Stalemate. The deck ran out.' : g.winner === p ? 'You win the round!' : g.players[g.winner].name + ' wins the round';
   else if (msg) line = msg;
+  else if (R.canStump(g, p)) line = g.players[g.loose.by].name + ' discarded a ' + g.loose.kind + ': ' + R.show(g.loose.card);
   else if (p < 0) line = 'You’re watching. ' + g.players[g.turn].name + '’s turn';
   else if (g.turn !== p) line = g.players[g.turn].name + '’s turn';
-  else if (!g.drawn) line = 'Your turn. Pick up a card';
-  else line = 'Make a set, add to a lane, or discard';
+  else if (!g.drawn) line = called ? 'Stumps! Pick up from the deck' : hold ? 'Your turn. Others can call stumps for a moment' : 'Your turn. Pick up a card';
+  else line = !g.turns[p] ? 'First turn: no sets yet. Choose a discard' : g.setNow ? 'Add to a lane or discard' : 'Make a set, add to a lane, or discard';
   $('say').innerHTML = esc(line) + `<small>${esc(g.log.slice(0, 2).join('. '))}</small>`;
   document.title = turn && !over ? 'Your turn: 9 Hands' : '9 Hands';
 
@@ -530,30 +576,37 @@ function render() {
   if (!over) {
     const byRank = store.get('sort') === 'rank', S = c => R.SUITS.indexOf(R.suit(c));
     const order = my.slice().sort((a, b) => R.isWild(g, a) - R.isWild(g, b) || (byRank ? R.rank(a) - R.rank(b) || S(a) - S(b) : S(a) - S(b) || R.rank(a) - R.rank(b)));
-    $('hand').innerHTML = order.map(c => `<button class="card${R.isWild(g, c) ? ' wild' : ''}${sel.includes(c) ? ' sel' : ''}${g.turn === p && c === g.drawn ? ' new' : ''}" data-card="${c}" aria-pressed="${sel.includes(c)}" aria-label="${R.face(R.rank(c))} of ${R.NAME[R.suit(c)]}${R.isWild(g, c) ? ', wild' : ''}">${cardHTML(c)}</button>`).join('');
-  } else $('end').innerHTML = g.players.map((q, i) => `<div class="res"><b>${esc(q.name)}</b>: ${q.wins} win${q.wins === 1 ? '' : 's'}<div class="mini">${g.hands[i].map(c => `<span class="${R.suit(c)}${R.isWild(g, c) ? ' w' : ''}">${R.show(c)}</span>`).join('') || 'No cards left'}</div></div>`).join('');
+    $('hand').innerHTML = order.map(c => `<button class="card${R.isWild(g, c) ? ' wild' : ''}${sel.includes(c) ? ' sel' : ''}${g.turn === p && c === g.drawn ? ' new' : ''}" data-card="${c}" aria-pressed="${sel.includes(c)}" aria-label="${R.face(R.rank(c))} of ${R.NAME[R.suit(c)]}${R.isWild(g, c) ? ', joker' : ''}">${cardHTML(c)}</button>`).join('');
+  } else $('end').innerHTML = g.players.map((q, i) => [q, i]).sort((a, b) => (a[0].points || 0) - (b[0].points || 0)).map(([q, i]) => `<div class="res"><b>${esc(q.name)}</b>: ${q.points || 0} points, ${q.wins} win${q.wins === 1 ? '' : 's'}${g.score ? `<br>This round: ${R.left(g, i)} in hand${g.pen[i] ? ' + ' + g.pen[i] + ' stumps' : ''}` : ''}<div class="mini">${g.hands[i].map(c => `<span class="${R.suit(c)}${R.isWild(g, c) ? ' w' : ''}">${R.show(c)}</span>`).join('') || 'No cards left'}</div></div>`).join('');
 
   let a = '';
-  if (over) a = mode === 'practice' || p >= 0 ? '<button class="go" data-act="again">Deal again</button>' : '';
+  if (over) a = mode === 'practice' || p >= 0 ? '<button class="go" data-act="again">Deal again</button><button class="quiet" data-act="reset">Reset scores and deal</button>' : '';
   else if (pick) a = pick.map((o, i) => `<button class="go" data-pick="${i}">${esc(describe(o))}</button>`).join('') + '<button class="quiet" data-act="cancel">Cancel</button>';
+  else if (R.canStump(g, p)) a = `<button class="go" data-act="stump">Call stumps (+${g.loose.kind === 'joker' ? 50 : 25} to ${esc(g.players[g.loose.by].name)})</button>`;
   else if (p >= 0) {
     const on = turn && g.drawn;
     a = `<button class="go" data-act="set" ${on && sel.length > 1 ? '' : 'disabled'}>Make set</button><button class="go" data-act="discard" ${on && sel.length === 1 ? '' : 'disabled'}>Discard</button>` +
-      (on && undo && undo.v < g.v ? '<button data-act="undo">Undo</button>' : `<button class="quiet" data-act="sort">Sort by ${store.get('sort') === 'rank' ? 'suit' : 'no.'}</button>`);
+      (on && undo && undo.v < g.v ? '<button data-act="undo">Undo</button>' : `<button class="quiet" data-act="sort">Sort</button>`);
   }
   $('acts').innerHTML = a;
 }
 function describe(o) {
-  if (o.kind === 'swap') return 'Swap for the wildcard';
+  if (o.kind === 'swap') return 'Swap for the joker';
   if (o.kind === 'set') return R.face(o.start) + ' to ' + R.face(o.start + o.cards.length - 1) + ' ' + R.GLYPH[o.suit];
   const t = g.sets[o.suit], lo = t.start - o.low, hi = t.start + t.cards.length - 1 + o.cards.length - o.low;
   return 'Make it ' + R.face(lo) + ' to ' + R.face(hi);
 }
 
 /* ---------- moves ---------- */
+// After a filler or joker is discarded, the pile stays shut for a few seconds so others can call stumps.
+const HOLD = 5000; let seen = { v: -1, at: 0 }, holdTimer = 0;
+function holdLeft() {
+  if (seen.v !== g.v) seen = { v: g.v, at: Date.now() };
+  return R.stumpOpen(g) ? Math.max(0, HOLD - (Date.now() - seen.at)) : 0;
+}
 async function commit(next, keepUndo, keepSel) {
   if (!next || busy) return false;
-  const before = g;
+  const before = g, had = table;
   g = next; sel = keepSel || []; pick = null; msg = '';
   if (!keepUndo) undo = null;
   if (mode === 'practice') { store.set('practice', JSON.stringify(g)); render(); bots(); return true; }
@@ -567,7 +620,7 @@ async function commit(next, keepUndo, keepSel) {
     }
   }
   busy = false;
-  if (ok) { if (!table || next.v >= table.v) table = next; } else g = table && table.v > before.v ? table : before;
+  if (ok) { if (table !== had && table.v >= next.v) g = table; else table = next; } else g = table && table.v > before.v ? table : before;
   if (table && table.v > g.v) g = table;
   render(); bots();
   return ok;
@@ -575,15 +628,17 @@ async function commit(next, keepUndo, keepSel) {
 const denied = e => e && e.code === 'invalid_argument' ? 'You can only watch. Ask the owner to invite you as an Editor' : 'That didn’t save. Check your signal and try again';
 function bots() {
   clearTimeout(timer);
-  if (!mode || !g || g.phase !== 'play' || !g.players[g.turn].bot) return;
-  let wait = 950;
+  if (!mode || !g || g.phase !== 'play') return;
+  const caller = R.botStump(g);
+  if (caller < 0 && !g.players[g.turn].bot) return;
+  let wait = caller >= 0 ? 2600 : Math.max(950, holdLeft() + 100);
   if (mode === 'online') {                              // first player's phone moves the bots; the others step in if it's asleep
     const k = g.players.filter(p => !p.bot).findIndex(p => p.id === me);
     if (k < 0) return;
     wait += k * 4000;
   }
   const v = g.v;
-  timer = setTimeout(() => { if (mode && g && g.v === v) busy ? bots() : commit(R.botStep(g), false, sel); }, wait);
+  timer = setTimeout(() => { if (mode && g && g.v === v) busy ? bots() : commit(caller >= 0 ? R.stump(g, caller) : R.botStep(g), false, sel); }, wait);
 }
 function apply(options, none) {
   if (!options.length) { msg = none; return render(); }
@@ -596,6 +651,8 @@ $('game').addEventListener('click', e => {
   if (d.card) { sel = sel.includes(d.card) ? sel.filter(c => c !== d.card) : [...sel, d.card]; pick = null; msg = ''; return render(); }
   if (d.pick) return commit(R.lay(g, pick[+d.pick]), true);
   if (d.act === 'again') return again();
+  if (d.act === 'reset') { for (const s of [g, table]) if (s) s.players.forEach(q => { q.points = q.wins = 0; }); return again(); }
+  if (d.act === 'stump') return commit(R.stump(g, p), false, sel);
   if (d.act === 'cancel') { pick = null; msg = ''; return render(); }
   if (d.act === 'sort') { store.set('sort', store.get('sort') === 'rank' ? 'suit' : 'rank'); return render(); }
   if (!myTurn()) return;
@@ -622,7 +679,7 @@ function myName() { return $('name').value.trim().slice(0, 14); }
 function practice(fresh) {
   mode = 'practice'; undo = null; sel = []; msg = ''; pick = null;
   let old = null; try { old = JSON.parse(store.get('practice')); } catch {}
-  if (!fresh && old && old.phase === 'play' && old.players.some(p => p.id === me)) g = old;
+  if (!fresh && old && old.rev === 2 && old.phase === 'play' && old.players.some(p => p.id === me)) g = old;
   else {
     const players = fresh && g ? g.players : [{ id: me, name: myName() || 'You', wins: 0 }, ...['Bot 1', 'Bot 2', 'Bot 3'].map((n, i) => ({ id: 'bot' + i, name: n, bot: true, wins: 0 }))];
     g = R.deal(players, fresh && g ? g.starter + 1 : Math.floor(Math.random() * 4), refill(), 0);
@@ -631,9 +688,9 @@ function practice(fresh) {
   render(); bots();
 }
 function dealOnline() {
-  const old = table, won = id => { const q = old && old.players.find(p => p.id === id); return q ? q.wins : 0; };
+  const old = table, had = id => old && old.players.find(p => p.id === id) || {};
   if (seats.length < 2) { mode = null; $('net').textContent = 'You need at least 2 players'; return render(); }
-  const players = seats.slice(0, 4).map(s => ({ id: s.id, name: s.name, bot: s.bot, wins: won(s.id) }));
+  const players = seats.slice(0, 4).map(s => ({ id: s.id, name: s.name, bot: s.bot, wins: had(s.id).wins || 0, points: had(s.id).points || 0 }));
   const next = R.deal(players, old ? old.starter + 1 : Math.floor(Math.random() * players.length), refill(), old ? old.v : 0);
   mode = 'online'; g = table || next; away = false;
   commit(next).then(ok => { if (!ok) { $('net').textContent = msg; mode = null; msg = ''; render(); } });
@@ -680,7 +737,7 @@ $('leave').onclick = () => {
 $('ask').onclick = e => { if (e.target === $('ask')) $('ask').close(); };
 async function go(end) {
   clearTimeout(timer);
-  if (end) { const n = JSON.parse(JSON.stringify(g)); n.v++; n.phase = 'over'; n.log = ['Round ended early', ...n.log].slice(0, 6); if (!await commit(n)) return; }
+  if (end) { const n = JSON.parse(JSON.stringify(g)); n.v++; n.phase = 'over'; n.loose = null; n.log = ['Round ended early', ...n.log].slice(0, 6); if (!await commit(n)) return; }
   away = true; mode = null; g = null; sel = []; pick = null; msg = ''; document.title = '9 Hands'; render();
 }
 
@@ -703,6 +760,7 @@ async function connect() {
   db.doc('game/table').onSnapshot(s => {
     if (!s.exists) return;
     const t = JSON.parse(JSON.stringify(s.data()));
+    if (t.rev !== 2) return;                            // a round from the old rules
     if (table && (t.v < table.v || (s.metadata.fromCache && t.v <= table.v))) return;
     const fresh = !table || t.v !== table.v;
     if (table && table.phase === 'over' && t.phase === 'play') away = false;   // a new deal calls everyone back
